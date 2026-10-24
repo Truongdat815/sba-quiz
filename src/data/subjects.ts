@@ -13,9 +13,10 @@ import { DBI202_EXAM10_QUESTIONS } from './dbi202_exam10';
 import { DBI202_EXAM11_QUESTIONS } from './dbi202_exam11';
 import { DBI202_EXAM12_QUESTIONS } from './dbi202_exam12';
 import { ALL_DBI202_QUESTIONS } from './dbi202';
+import { HCM202_QUESTIONS } from './hcm202';
 
 export const SUBJECTS: Subject[] = [
-{
+  {
     id: 'sba301',
     code: 'SBA301',
     title: 'Ôn Trắc Nghiệm ReactJS',
@@ -27,6 +28,19 @@ export const SUBJECTS: Subject[] = [
     gradient: 'linear-gradient(135deg, #0284c7 0%, #38bdf8 50%, #818cf8 100%)',
     totalQuestions: SBA301_QUESTIONS.length,
     questions: SBA301_QUESTIONS
+  },
+  {
+    id: 'hcm202',
+    code: 'HCM202',
+    title: 'Tư Tưởng Hồ Chí Minh',
+    subtitle: 'Ngân Hàng Câu Hỏi Trắc Nghiệm Ôn Thi HCM202',
+    description: 'Hệ thống câu hỏi trắc nghiệm ôn tập môn Tư tưởng Hồ Chí Minh: nguồn gốc, quá trình hình thành, nội dung tư tưởng và vận dụng vào thực tiễn cách mạng Việt Nam.',
+    icon: '⭐',
+    badgeClass: 'badge-hcm',
+    themeColor: '#ef4444',
+    gradient: 'linear-gradient(135deg, #b91c1c 0%, #ef4444 50%, #f59e0b 100%)',
+    totalQuestions: HCM202_QUESTIONS.length,
+    questions: HCM202_QUESTIONS
   },
   {
     id: 'dbi202_exam1',

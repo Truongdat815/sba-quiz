@@ -35,7 +35,7 @@ class AppRouter {
   private activeSubject: Subject | null = null;
   private activePEExam: PEExam | null = null;
   private currentPEQIndex: number = 0;
-  private currentHomeFolder: 'all' | 'sba301' | 'dbi202' = 'all';
+  private currentHomeFolder: 'all' | 'sba301' | 'dbi202' | 'hcm202' = 'all';
   private currentDBISubfolder: 'all' | 'fe' | 'pe' = 'all';
 
   private peUserCodeMap: Record<number, string> = {};
@@ -123,7 +123,7 @@ class AppRouter {
     // Home Navigation Listeners
     document.querySelectorAll('#home-subject-nav .nav-folder-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        const folder = (e.currentTarget as HTMLElement).getAttribute('data-folder') as 'all' | 'sba301' | 'dbi202';
+        const folder = (e.currentTarget as HTMLElement).getAttribute('data-folder') as 'all' | 'sba301' | 'dbi202' | 'hcm202';
         if (folder) {
           this.currentHomeFolder = folder;
           this.currentDBISubfolder = 'all';
@@ -370,6 +370,8 @@ class AppRouter {
       if (breadcrumb) {
         if (this.currentHomeFolder === 'sba301') {
           breadcrumb.innerHTML = `<span>Trang Chủ</span> <span class="bc-sep">/</span> <span class="bc-curr">SBA301 (ReactJS)</span>`;
+        } else if (this.currentHomeFolder === 'hcm202') {
+          breadcrumb.innerHTML = `<span>Trang Chủ</span> <span class="bc-sep">/</span> <span class="bc-curr">⭐ HCM202 (Tư Tưởng Hồ Chí Minh)</span>`;
         } else if (this.currentHomeFolder === 'dbi202') {
           if (this.currentDBISubfolder === 'all') {
             breadcrumb.innerHTML = `<span>Trang Chủ</span> <span class="bc-sep">/</span> <span class="bc-curr">DBI202 (Cơ Sở Dữ Liệu)</span>`;
@@ -411,9 +413,11 @@ class AppRouter {
     });
 
     // Update Global Overview Stats
+    const totalSubsElem = document.getElementById('home-total-subjects');
     const totalQElem = document.getElementById('global-total-questions');
     const compQElem = document.getElementById('global-completed-questions');
     const rateQElem = document.getElementById('global-correct-rate');
+    if (totalSubsElem) totalSubsElem.textContent = `${SUBJECTS.length} môn / đề`;
     if (totalQElem) totalQElem.textContent = totalAllQuestions.toString();
     if (compQElem) compQElem.textContent = totalAllCompleted.toString();
     if (rateQElem) {
@@ -479,6 +483,12 @@ class AppRouter {
       });
 
       subjectsGrid.appendChild(dbiCard);
+
+      // Card 3: HCM202 Subject Card
+      const hcmSub = SUBJECTS.find(s => s.id === 'hcm202');
+      if (hcmSub) {
+        subjectsGrid.appendChild(this.createQuizCardElement(hcmSub));
+      }
       return;
     }
 
@@ -576,7 +586,7 @@ class AppRouter {
         if (titleElem) titleElem.textContent = 'DBI202 - Danh Sách Đề FE (Trắc Nghiệm)';
         if (subtitleElem) subtitleElem.textContent = '12 Đề thi trắc nghiệm các kỳ SP26, FA25 & Bộ đề tổng hợp 497 câu';
 
-        const dbiSubjects = SUBJECTS.filter(s => s.id !== 'sba301');
+        const dbiSubjects = SUBJECTS.filter(s => s.id.startsWith('dbi202'));
         dbiSubjects.forEach(sub => {
           subjectsGrid.appendChild(this.createQuizCardElement(sub));
         });
@@ -593,6 +603,18 @@ class AppRouter {
         });
         return;
       }
+    }
+
+    // ================== CASE 4: HCM202 VIEW ==================
+    if (this.currentHomeFolder === 'hcm202') {
+      if (titleElem) titleElem.textContent = 'Môn HCM202 - Tư Tưởng Hồ Chí Minh';
+      if (subtitleElem) subtitleElem.textContent = 'Bộ câu hỏi trắc nghiệm ôn thi môn Tư tưởng Hồ Chí Minh (HCM202)';
+
+      const hcmSub = SUBJECTS.find(s => s.id === 'hcm202');
+      if (hcmSub) {
+        subjectsGrid.appendChild(this.createQuizCardElement(hcmSub));
+      }
+      return;
     }
   }
 
