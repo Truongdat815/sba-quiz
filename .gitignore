@@ -5,4 +5,5 @@ dist
 scratch/
 png/
 New Folder/
-data/
+/data/
+__pycache__/
