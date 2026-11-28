@@ -72,6 +72,9 @@
             <button class="nav-folder-btn active" data-folder="all">
               Tất Cả Môn Học
             </button>
+            <button class="nav-folder-btn" data-folder="qizhub">
+              📚 Thư Viện 133 Môn
+            </button>
             <button class="nav-folder-btn" data-folder="sba301">
               SBA301 (ReactJS)
             </button>
@@ -93,6 +96,35 @@
             <button class="subfolder-tab" data-subfolder="pe">
               Đề PE (Thực Hành SQL)
             </button>
+          </div>
+        </div>
+
+        <!-- Search, Sort & Category Filters for 133-Subject Library -->
+        <div id="qizhub-controls-bar" class="qizhub-controls-bar">
+          <div class="qizhub-search-row">
+            <div class="qizhub-search-wrap">
+              <span class="search-icon">🔍</span>
+              <input
+                type="search"
+                id="subject-search-input"
+                class="qizhub-search-input"
+                placeholder="Tìm nhanh theo mã môn hoặc tên môn (VD: SWR302, PRF192, MLN131, Flutter, Marketing...)"
+                autocomplete="off"
+              />
+            </div>
+            <div class="qizhub-sort-wrap">
+              <label for="subject-sort-select" class="sort-label">Sắp xếp:</label>
+              <select id="subject-sort-select" class="qizhub-sort-select">
+                <option value="questions_desc">Nhiều câu nhất</option>
+                <option value="code_asc">Mã môn A → Z</option>
+                <option value="title_asc">Tên môn A → Z</option>
+                <option value="progress">Đang làm dở lên đầu</option>
+              </select>
+            </div>
+            <span id="subject-result-count" class="result-count-pill">136 môn</span>
+          </div>
+          <div id="qizhub-category-pills" class="qizhub-cat-pills">
+            <!-- Populated dynamically from QIZHUB_CATEGORIES -->
           </div>
         </div>
 
@@ -140,6 +172,12 @@
             <div class="panel-header">
               <h3>Điều Hướng Nhanh</h3>
               <span id="mode-badge" class="badge badge-info">Đúng: 0 | Sai: 0</span>
+            </div>
+
+            <!-- Subset / Chapter / 50-Question Set Selector -->
+            <div id="quiz-subset-box" class="quiz-subset-box hidden">
+              <label for="quiz-subset-select" class="quiz-subset-label">Phạm vi luyện tập:</label>
+              <select id="quiz-subset-select" class="quiz-subset-select"></select>
             </div>
 
             <!-- Question Grid Navigator -->

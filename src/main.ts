@@ -1,5 +1,12 @@
 import { Subject, Question } from './data/types';
-import { SUBJECTS, getSubjectById } from './data/subjects';
+import {
+  SUBJECTS,
+  QIZHUB_SUBJECTS,
+  QIZHUB_CATEGORIES,
+  ALL_SUBJECTS,
+  getSubjectById,
+  loadSubjectQuestions
+} from './data/subjects';
 import { PEExam } from './data/pe_types';
 import { PE_EXAMS, getPEExamById } from './data/pe_exams';
 import { peSimulator } from './pe_simulator';
@@ -10,6 +17,26 @@ interface SubjectState {
   pendingRetryQueue: number[];
   currentIndex: number;
   filterMode: 'all' | 'wrong_only';
+  activeSubset: string; // 'all' | 'set:0' | 'ch:<chapter>'
+}
+
+interface SubjectQuickStats {
+  answered: number;
+  correct: number;
+  wrong: number;
+}
+
+function escapeHtml(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function optionLetter(idx: number): string {
+  return idx >= 0 && idx < 26 ? String.fromCharCode(65 + idx) : `${idx + 1}`;
 }
 
 export function isQuestionCorrect(q: Question, userAnswer: number | number[] | undefined): boolean {
@@ -35,8 +62,11 @@ class AppRouter {
   private activeSubject: Subject | null = null;
   private activePEExam: PEExam | null = null;
   private currentPEQIndex: number = 0;
-  private currentHomeFolder: 'all' | 'sba301' | 'dbi202' | 'hcm202' = 'all';
+  private currentHomeFolder: 'all' | 'qizhub' | 'sba301' | 'dbi202' | 'hcm202' = 'all';
   private currentDBISubfolder: 'all' | 'fe' | 'pe' = 'all';
+  private searchQuery: string = '';
+  private selectedCategory: string = 'all';
+  private sortBy: 'questions_desc' | 'code_asc' | 'title_asc' | 'progress' = 'questions_desc';
 
   private peUserCodeMap: Record<number, string> = {};
   private peUserDraftMap: Record<number, string> = {};
@@ -52,7 +82,7 @@ class AppRouter {
   }
 
   private initSubjectStates() {
-    for (const sub of SUBJECTS) {
+    for (const sub of ALL_SUBJECTS) {
       this.subjectStates[sub.id] = this.loadSubjectState(sub.id);
     }
   }
@@ -69,7 +99,8 @@ class AppRouter {
         lastWrongQuestionIds: savedWrong ? JSON.parse(savedWrong) : [],
         pendingRetryQueue: savedQueue ? JSON.parse(savedQueue) : [],
         currentIndex: savedIndex ? parseInt(savedIndex, 10) || 0 : 0,
-        filterMode: 'all'
+        filterMode: 'all',
+        activeSubset: 'all'
       };
     } catch (e) {
       return {
@@ -77,9 +108,50 @@ class AppRouter {
         lastWrongQuestionIds: [],
         pendingRetryQueue: [],
         currentIndex: 0,
-        filterMode: 'all'
+        filterMode: 'all',
+        activeSubset: 'all'
       };
     }
+  }
+
+  private getSubjectQuickStats(sub: Subject): SubjectQuickStats {
+    const state = this.subjectStates[sub.id];
+    const answeredCount = state ? Object.keys(state.userAnswers).length : 0;
+
+    if (sub.questions.length > 0 && state) {
+      let correctCount = 0;
+      let wrongCount = 0;
+      sub.questions.forEach(q => {
+        const uAns = state.userAnswers[q.id];
+        if (uAns !== undefined) {
+          if (isQuestionCorrect(q, uAns)) correctCount++;
+          else wrongCount++;
+        }
+      });
+      return { answered: answeredCount, correct: correctCount, wrong: wrongCount };
+    }
+
+    // For lazy-loaded subjects whose JSON hasn't been fetched yet, read cached summary stats
+    try {
+      const raw = localStorage.getItem(`quiz_${sub.id}_stats`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as SubjectQuickStats;
+        return {
+          answered: parsed.answered ?? answeredCount,
+          correct: parsed.correct ?? 0,
+          wrong: parsed.wrong ?? 0
+        };
+      }
+    } catch {
+      // ignore
+    }
+
+    const wrongFallback = state ? state.lastWrongQuestionIds.length : 0;
+    return {
+      answered: answeredCount,
+      correct: Math.max(0, answeredCount - wrongFallback),
+      wrong: wrongFallback
+    };
   }
 
   private saveSubjectState(subjectId: string) {
@@ -90,6 +162,25 @@ class AppRouter {
       localStorage.setItem(`quiz_${subjectId}_wrong_ids`, JSON.stringify(state.lastWrongQuestionIds));
       localStorage.setItem(`quiz_${subjectId}_current_index`, state.currentIndex.toString());
       localStorage.setItem(`quiz_${subjectId}_retry_queue`, JSON.stringify(state.pendingRetryQueue));
+
+      const sub = getSubjectById(subjectId);
+      if (sub && sub.questions.length > 0) {
+        let correct = 0;
+        let wrong = 0;
+        sub.questions.forEach(q => {
+          const uAns = state.userAnswers[q.id];
+          if (uAns !== undefined) {
+            if (isQuestionCorrect(q, uAns)) correct++;
+            else wrong++;
+          }
+        });
+        const stats: SubjectQuickStats = {
+          answered: Object.keys(state.userAnswers).length,
+          correct,
+          wrong
+        };
+        localStorage.setItem(`quiz_${subjectId}_stats`, JSON.stringify(stats));
+      }
     } catch (e) {
       console.error(`Failed to save state for ${subjectId}:`, e);
     }
@@ -123,13 +214,36 @@ class AppRouter {
     // Home Navigation Listeners
     document.querySelectorAll('#home-subject-nav .nav-folder-btn').forEach(btn => {
       btn.addEventListener('click', (e) => {
-        const folder = (e.currentTarget as HTMLElement).getAttribute('data-folder') as 'all' | 'sba301' | 'dbi202' | 'hcm202';
+        const folder = (e.currentTarget as HTMLElement).getAttribute('data-folder') as 'all' | 'qizhub' | 'sba301' | 'dbi202' | 'hcm202';
         if (folder) {
           this.currentHomeFolder = folder;
           this.currentDBISubfolder = 'all';
           this.renderHomeView();
         }
       });
+    });
+
+    const searchInput = document.getElementById('subject-search-input') as HTMLInputElement | null;
+    searchInput?.addEventListener('input', () => {
+      this.searchQuery = searchInput.value.trim();
+      this.renderHomeView();
+    });
+
+    const sortSelect = document.getElementById('subject-sort-select') as HTMLSelectElement | null;
+    sortSelect?.addEventListener('change', () => {
+      this.sortBy = sortSelect.value as 'questions_desc' | 'code_asc' | 'title_asc' | 'progress';
+      this.renderHomeView();
+    });
+
+    const subsetSelect = document.getElementById('quiz-subset-select') as HTMLSelectElement | null;
+    subsetSelect?.addEventListener('change', () => {
+      if (!this.activeSubject) return;
+      const state = this.getCurrentState();
+      state.activeSubset = subsetSelect.value || 'all';
+      state.filterMode = 'all';
+      state.currentIndex = 0;
+      this.saveSubjectState(this.activeSubject.id);
+      this.renderQuizView();
     });
 
     document.querySelectorAll('#dbi-subfolder-nav .subfolder-tab').forEach(btn => {
@@ -259,12 +373,26 @@ class AppRouter {
           case 'D':
             this.selectAnswerForCurrent(3);
             break;
+
+          case '5':
+          case 'Numpad5':
+          case 'e':
+          case 'E':
+            this.selectAnswerForCurrent(4);
+            break;
+
+          case '6':
+          case 'Numpad6':
+          case 'f':
+          case 'F':
+            this.selectAnswerForCurrent(5);
+            break;
         }
       }
     });
   }
 
-  private handleRoute() {
+  private async handleRoute() {
     const hash = window.location.hash || '#home';
 
     if (hash.startsWith('#quiz')) {
@@ -275,7 +403,7 @@ class AppRouter {
       if (subject) {
         this.activeSubject = subject;
         this.activePEExam = null;
-        this.showQuizView();
+        await this.showQuizView();
         return;
       }
     } else if (hash.startsWith('#pe')) {
@@ -305,15 +433,137 @@ class AppRouter {
     this.renderHomeView();
   }
 
-  private showQuizView() {
+  private async showQuizView() {
     document.getElementById('home-view')?.classList.add('hidden');
     document.getElementById('quiz-view')?.classList.remove('hidden');
     document.getElementById('pe-view')?.classList.add('hidden');
 
-    if (this.activeSubject) {
-      document.title = `${this.activeSubject.code} - ${this.activeSubject.title}`;
+    if (!this.activeSubject) return;
+    const targetSubject = this.activeSubject;
+    document.title = `${targetSubject.code} - ${targetSubject.title}`;
+
+    // Lazy-load questions for QizHub subjects if not yet loaded
+    if (targetSubject.questions.length === 0 && targetSubject.dataUrl) {
+      this.renderQuizLoading(targetSubject);
+      try {
+        await loadSubjectQuestions(targetSubject);
+      } catch (err) {
+        if (this.activeSubject?.id === targetSubject.id) {
+          this.renderQuizLoadError(targetSubject, err);
+        }
+        return;
+      }
     }
+
+    // Abort if user navigated away while loading
+    if (this.activeSubject?.id !== targetSubject.id) return;
+
+    this.populateQuizSubsetSelector(targetSubject);
     this.renderQuizView();
+  }
+
+  private renderQuizLoading(sub: Subject) {
+    const quizBadge = document.getElementById('quiz-subject-badge');
+    const quizTitle = document.getElementById('quiz-subject-title');
+    const quizSubtitle = document.getElementById('quiz-subject-subtitle');
+    if (quizBadge) {
+      quizBadge.textContent = `${sub.icon} ${sub.code}`;
+      quizBadge.className = `logo-badge ${sub.badgeClass}`;
+    }
+    if (quizTitle) quizTitle.textContent = sub.title;
+    if (quizSubtitle) {
+      quizSubtitle.innerHTML = `Mã môn: <span>${escapeHtml(sub.code)}</span> • ${sub.totalQuestions} câu`;
+    }
+    const grid = document.getElementById('question-grid');
+    if (grid) grid.innerHTML = '';
+    const subsetBox = document.getElementById('quiz-subset-box');
+    subsetBox?.classList.add('hidden');
+
+    const container = document.getElementById('questions-container');
+    if (container) {
+      container.innerHTML = `
+        <div class="card quiz-loading-card">
+          <div class="loading-spinner"></div>
+          <h3>Đang tải ngân hàng câu hỏi ${escapeHtml(sub.code)}...</h3>
+          <p>${sub.totalQuestions} câu hỏi kèm lời giải chi tiết</p>
+        </div>
+      `;
+    }
+  }
+
+  private renderQuizLoadError(sub: Subject, err: unknown) {
+    const container = document.getElementById('questions-container');
+    if (!container) return;
+    const msg = err instanceof Error ? err.message : String(err);
+    container.innerHTML = `
+      <div class="card quiz-loading-card">
+        <h3>⚠️ Không thể tải dữ liệu môn ${escapeHtml(sub.code)}</h3>
+        <p>${escapeHtml(msg)}</p>
+        <button id="btn-retry-load-subject" class="btn btn-primary" style="margin-top: 1rem;">Thử tải lại</button>
+      </div>
+    `;
+    document.getElementById('btn-retry-load-subject')?.addEventListener('click', () => {
+      this.showQuizView();
+    });
+  }
+
+  private populateQuizSubsetSelector(sub: Subject) {
+    const box = document.getElementById('quiz-subset-box');
+    const select = document.getElementById('quiz-subset-select') as HTMLSelectElement | null;
+    if (!box || !select) return;
+
+    const chapters: string[] = [];
+    const chapterCounts: Record<string, number> = {};
+    for (const q of sub.questions) {
+      if (q.chapter) {
+        if (!chapterCounts[q.chapter]) {
+          chapters.push(q.chapter);
+          chapterCounts[q.chapter] = 0;
+        }
+        chapterCounts[q.chapter]++;
+      }
+    }
+
+    const total = sub.questions.length;
+    const hasSets = total > 50;
+    const hasMultipleChapters = chapters.length > 1;
+
+    if (!hasSets && !hasMultipleChapters) {
+      box.classList.add('hidden');
+      select.innerHTML = '';
+      this.getCurrentState().activeSubset = 'all';
+      return;
+    }
+
+    box.classList.remove('hidden');
+    let html = `<option value="all">📚 Toàn bộ ngân hàng (${total} câu)</option>`;
+
+    if (hasSets) {
+      html += `<optgroup label="Chia theo bộ đề 50 câu">`;
+      const setCount = Math.ceil(total / 50);
+      for (let i = 0; i < setCount; i++) {
+        const start = i * 50 + 1;
+        const end = Math.min(total, (i + 1) * 50);
+        html += `<option value="set:${i}">📝 Bộ đề ${i + 1} (Câu ${start} – ${end})</option>`;
+      }
+      html += `</optgroup>`;
+    }
+
+    if (hasMultipleChapters) {
+      html += `<optgroup label="Lọc theo chủ đề / chương (${chapters.length})">`;
+      chapters.forEach(ch => {
+        html += `<option value="ch:${escapeHtml(ch)}">📖 ${escapeHtml(ch)} (${chapterCounts[ch]} câu)</option>`;
+      });
+      html += `</optgroup>`;
+    }
+
+    select.innerHTML = html;
+    const state = this.getCurrentState();
+    const validValues = new Set(Array.from(select.options).map(o => o.value));
+    if (!validValues.has(state.activeSubset)) {
+      state.activeSubset = 'all';
+    }
+    select.value = state.activeSubset;
   }
 
   private async showPEView() {
@@ -362,13 +612,24 @@ class AppRouter {
       dbiSubfolderNav?.classList.add('hidden');
     }
 
+    // Show/hide QizHub search & category controls
+    const qizhubControls = document.getElementById('qizhub-controls-bar');
+    if (this.currentHomeFolder === 'all' || this.currentHomeFolder === 'qizhub') {
+      qizhubControls?.classList.remove('hidden');
+      this.renderCategoryPills();
+    } else {
+      qizhubControls?.classList.add('hidden');
+    }
+
     // Update Breadcrumbs
     if (this.currentHomeFolder === 'all') {
       breadcrumbBar?.classList.add('hidden');
     } else {
       breadcrumbBar?.classList.remove('hidden');
       if (breadcrumb) {
-        if (this.currentHomeFolder === 'sba301') {
+        if (this.currentHomeFolder === 'qizhub') {
+          breadcrumb.innerHTML = `<span>Trang Chủ</span> <span class="bc-sep">/</span> <span class="bc-curr">📚 Thư Viện 133 Môn Học</span>`;
+        } else if (this.currentHomeFolder === 'sba301') {
           breadcrumb.innerHTML = `<span>Trang Chủ</span> <span class="bc-sep">/</span> <span class="bc-curr">SBA301 (ReactJS)</span>`;
         } else if (this.currentHomeFolder === 'hcm202') {
           breadcrumb.innerHTML = `<span>Trang Chủ</span> <span class="bc-sep">/</span> <span class="bc-curr">⭐ HCM202 (Tư Tưởng Hồ Chí Minh)</span>`;
@@ -394,22 +655,16 @@ class AppRouter {
 
     subjectsGrid.innerHTML = '';
 
-    // Calculate Global Stats
+    // Calculate Global Stats across ALL subjects (builtin + 133 QizHub)
     let totalAllQuestions = 0;
     let totalAllCompleted = 0;
     let totalAllCorrect = 0;
 
-    SUBJECTS.forEach(sub => {
-      const state = this.subjectStates[sub.id] || { userAnswers: {}, lastWrongQuestionIds: [], pendingRetryQueue: [], currentIndex: 0, filterMode: 'all' };
-      const answeredCount = Object.keys(state.userAnswers).length;
-      let correctCount = 0;
-      sub.questions.forEach(q => {
-        const uAns = state.userAnswers[q.id];
-        if (uAns !== undefined && isQuestionCorrect(q, uAns)) correctCount++;
-      });
+    ALL_SUBJECTS.forEach(sub => {
+      const stats = this.getSubjectQuickStats(sub);
       totalAllQuestions += sub.totalQuestions;
-      totalAllCompleted += answeredCount;
-      totalAllCorrect += correctCount;
+      totalAllCompleted += stats.answered;
+      totalAllCorrect += stats.correct;
     });
 
     // Update Global Overview Stats
@@ -417,9 +672,10 @@ class AppRouter {
     const totalQElem = document.getElementById('global-total-questions');
     const compQElem = document.getElementById('global-completed-questions');
     const rateQElem = document.getElementById('global-correct-rate');
-    if (totalSubsElem) totalSubsElem.textContent = `${SUBJECTS.length} môn / đề`;
-    if (totalQElem) totalQElem.textContent = totalAllQuestions.toString();
-    if (compQElem) compQElem.textContent = totalAllCompleted.toString();
+    const uniqueSubjectHubCount = 3 + QIZHUB_SUBJECTS.length; // SBA301, DBI202, HCM202 + 133 QizHub
+    if (totalSubsElem) totalSubsElem.textContent = `${uniqueSubjectHubCount} môn`;
+    if (totalQElem) totalQElem.textContent = totalAllQuestions.toLocaleString('vi-VN');
+    if (compQElem) compQElem.textContent = totalAllCompleted.toLocaleString('vi-VN');
     if (rateQElem) {
       const rate = totalAllCompleted > 0 ? Math.round((totalAllCorrect / totalAllCompleted) * 100) : 0;
       rateQElem.textContent = `${rate}%`;
@@ -427,68 +683,88 @@ class AppRouter {
 
     // ================== CASE 1: ALL SUBJECTS VIEW ==================
     if (this.currentHomeFolder === 'all') {
-      if (titleElem) titleElem.textContent = 'Danh Sách Môn Học';
-      if (subtitleElem) subtitleElem.textContent = 'Chọn môn học để bắt đầu ôn luyện trắc nghiệm hoặc thi thực hành';
+      if (titleElem) titleElem.textContent = `Danh Sách Môn Học (${uniqueSubjectHubCount} Môn)`;
+      if (subtitleElem) subtitleElem.textContent = `3 môn trọng tâm FPT (kèm giả lập PE SQL) + 133 môn học ngân hàng trắc nghiệm (${QIZHUB_SUBJECTS.reduce((a, b) => a + b.totalQuestions, 0).toLocaleString('vi-VN')} câu có lời giải)`;
 
-      // Card 1: SBA301
-      const sbaSub = SUBJECTS.find(s => s.id === 'sba301');
-      if (sbaSub) {
-        subjectsGrid.appendChild(this.createQuizCardElement(sbaSub));
+      const query = this.searchQuery.toLowerCase();
+      const showFeatured = this.selectedCategory === 'all' && (
+        !query ||
+        'sba301 reactjs'.includes(query) ||
+        'dbi202 co so du lieu database sql'.includes(query) ||
+        'hcm202 tu tuong ho chi minh'.includes(query)
+      );
+
+      let displayedCount = 0;
+
+      if (showFeatured) {
+        if (!query || 'sba301 reactjs lập trình frontend'.includes(query)) {
+          const sbaSub = SUBJECTS.find(s => s.id === 'sba301');
+          if (sbaSub) {
+            subjectsGrid.appendChild(this.createQuizCardElement(sbaSub));
+            displayedCount++;
+          }
+        }
+
+        if (!query || 'dbi202 database cơ sở dữ liệu sql pe fe'.includes(query)) {
+          subjectsGrid.appendChild(this.createDBIMasterCard());
+          displayedCount++;
+        }
+
+        if (!query || 'hcm202 tư tưởng hồ chí minh'.includes(query)) {
+          const hcmSub = SUBJECTS.find(s => s.id === 'hcm202');
+          if (hcmSub) {
+            subjectsGrid.appendChild(this.createQuizCardElement(hcmSub));
+            displayedCount++;
+          }
+        }
       }
 
-      // Card 2: DBI202 Subject Hub Card
-      const dbiCard = document.createElement('div');
-      dbiCard.className = 'subject-card modern-card dbi-master-card';
-      dbiCard.innerHTML = `
-        <div class="card-top-content">
-          <div class="card-header-bar">
-            <span class="card-code-tag">DBI202</span>
-            <span class="card-qcount-tag">13 ĐỀ FE • 7 ĐỀ PE</span>
+      const filteredQizHub = this.getFilteredQizHubSubjects();
+      if (showFeatured && filteredQizHub.length > 0) {
+        const divider = document.createElement('div');
+        divider.className = 'home-section-divider';
+        divider.innerHTML = `
+          <div class="section-divider-left">
+            <span class="section-divider-badge">📚 THƯ VIỆN MỞ RỘNG</span>
+            <h3>${filteredQizHub.length} Môn Học Ngân Hàng Câu Hỏi (${filteredQizHub.reduce((a, s) => a + s.totalQuestions, 0).toLocaleString('vi-VN')} câu)</h3>
           </div>
-
-          <div class="card-body-content">
-            <h4 class="card-title">DBI202 - Hệ Quản Trị Cơ Sở Dữ Liệu</h4>
-            <div class="card-subtitle">Database Systems • SQL Server & Relational Design</div>
-            <p class="card-desc">Hệ thống đầy đủ tài liệu ôn thi môn DBI202 gồm 13 bộ đề trắc nghiệm Final Exam (FE) và 7 bộ đề thi thực hành SQL Server (PE).</p>
-            <div class="card-chips">
-              <span class="card-chip">13 Đề Trắc Nghiệm</span>
-              <span class="card-chip">7 Đề Thực Hành SQL</span>
-              <span class="card-chip">Chấm Điểm Tự Động</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="card-bottom-content">
-          <div style="display: flex; gap: 0.75rem;">
-            <button class="btn btn-primary btn-open-dbi-fe" style="flex: 1;">
-              <span>Vào Thư Mục Đề FE ➔</span>
-            </button>
-            <button class="btn btn-outline-light btn-open-dbi-pe" style="flex: 1;">
-              <span>Vào Thư Mục Đề PE ➔</span>
-            </button>
-          </div>
-        </div>
-      `;
-
-      dbiCard.querySelector('.btn-open-dbi-fe')?.addEventListener('click', () => {
-        this.currentHomeFolder = 'dbi202';
-        this.currentDBISubfolder = 'fe';
-        this.renderHomeView();
-      });
-
-      dbiCard.querySelector('.btn-open-dbi-pe')?.addEventListener('click', () => {
-        this.currentHomeFolder = 'dbi202';
-        this.currentDBISubfolder = 'pe';
-        this.renderHomeView();
-      });
-
-      subjectsGrid.appendChild(dbiCard);
-
-      // Card 3: HCM202 Subject Card
-      const hcmSub = SUBJECTS.find(s => s.id === 'hcm202');
-      if (hcmSub) {
-        subjectsGrid.appendChild(this.createQuizCardElement(hcmSub));
+          <span class="section-divider-hint">Mỗi môn hỗ trợ chia bộ đề 50 câu & lọc theo chương</span>
+        `;
+        subjectsGrid.appendChild(divider);
       }
+
+      filteredQizHub.forEach(sub => {
+        subjectsGrid.appendChild(this.createQuizCardElement(sub));
+        displayedCount++;
+      });
+
+      const resCountElem = document.getElementById('subject-result-count');
+      if (resCountElem) resCountElem.textContent = `${displayedCount} môn`;
+
+      if (displayedCount === 0) {
+        subjectsGrid.innerHTML = this.renderEmptySearchState();
+      }
+      return;
+    }
+
+    // ================== CASE 1B: QIZHUB 133-SUBJECT LIBRARY VIEW ==================
+    if (this.currentHomeFolder === 'qizhub') {
+      const filteredQizHub = this.getFilteredQizHubSubjects();
+      const totalQInFiltered = filteredQizHub.reduce((acc, s) => acc + s.totalQuestions, 0);
+      if (titleElem) titleElem.textContent = `Thư Viện 133 Môn Học`;
+      if (subtitleElem) subtitleElem.textContent = `Đang hiển thị ${filteredQizHub.length} / ${QIZHUB_SUBJECTS.length} môn (${totalQInFiltered.toLocaleString('vi-VN')} câu hỏi kèm lời giải tiếng Việt)`;
+
+      const resCountElem = document.getElementById('subject-result-count');
+      if (resCountElem) resCountElem.textContent = `${filteredQizHub.length} / ${QIZHUB_SUBJECTS.length} môn`;
+
+      if (filteredQizHub.length === 0) {
+        subjectsGrid.innerHTML = this.renderEmptySearchState();
+        return;
+      }
+
+      filteredQizHub.forEach(sub => {
+        subjectsGrid.appendChild(this.createQuizCardElement(sub));
+      });
       return;
     }
 
@@ -618,38 +894,160 @@ class AppRouter {
     }
   }
 
-  private createQuizCardElement(sub: Subject): HTMLElement {
-    const state = this.subjectStates[sub.id] || { userAnswers: {}, lastWrongQuestionIds: [], pendingRetryQueue: [], currentIndex: 0, filterMode: 'all' };
-    const answeredCount = Object.keys(state.userAnswers).length;
-    
-    let correctCount = 0;
-    let wrongCount = 0;
+  private createDBIMasterCard(): HTMLElement {
+    const dbiCard = document.createElement('div');
+    dbiCard.className = 'subject-card modern-card dbi-master-card';
+    dbiCard.innerHTML = `
+      <div class="card-top-content">
+        <div class="card-header-bar">
+          <span class="card-code-tag">DBI202</span>
+          <span class="card-qcount-tag">13 ĐỀ FE • 7 ĐỀ PE</span>
+        </div>
 
-    sub.questions.forEach(q => {
-      const uAns = state.userAnswers[q.id];
-      if (uAns !== undefined) {
-        if (isQuestionCorrect(q, uAns)) correctCount++;
-        else wrongCount++;
-      }
+        <div class="card-body-content">
+          <h4 class="card-title">DBI202 - Hệ Quản Trị Cơ Sở Dữ Liệu</h4>
+          <div class="card-subtitle">Database Systems • SQL Server & Relational Design</div>
+          <p class="card-desc">Hệ thống đầy đủ tài liệu ôn thi môn DBI202 gồm 13 bộ đề trắc nghiệm Final Exam (FE) và 7 bộ đề thi thực hành SQL Server (PE).</p>
+          <div class="card-chips">
+            <span class="card-chip">13 Đề Trắc Nghiệm</span>
+            <span class="card-chip">7 Đề Thực Hành SQL</span>
+            <span class="card-chip">Chấm Điểm Tự Động</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card-bottom-content">
+        <div style="display: flex; gap: 0.75rem;">
+          <button class="btn btn-primary btn-open-dbi-fe" style="flex: 1;">
+            <span>Vào Thư Mục Đề FE ➔</span>
+          </button>
+          <button class="btn btn-outline-light btn-open-dbi-pe" style="flex: 1;">
+            <span>Vào Thư Mục Đề PE ➔</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    dbiCard.querySelector('.btn-open-dbi-fe')?.addEventListener('click', () => {
+      this.currentHomeFolder = 'dbi202';
+      this.currentDBISubfolder = 'fe';
+      this.renderHomeView();
     });
+
+    dbiCard.querySelector('.btn-open-dbi-pe')?.addEventListener('click', () => {
+      this.currentHomeFolder = 'dbi202';
+      this.currentDBISubfolder = 'pe';
+      this.renderHomeView();
+    });
+
+    return dbiCard;
+  }
+
+  private renderCategoryPills() {
+    const container = document.getElementById('qizhub-category-pills');
+    if (!container) return;
+
+    const counts: Record<string, number> = { all: QIZHUB_SUBJECTS.length };
+    QIZHUB_SUBJECTS.forEach(s => {
+      const cat = s.category || 'cntt';
+      counts[cat] = (counts[cat] || 0) + 1;
+    });
+
+    container.innerHTML = QIZHUB_CATEGORIES.map(cat => {
+      const active = this.selectedCategory === cat.id ? 'active' : '';
+      const count = counts[cat.id] || 0;
+      return `
+        <button class="cat-pill-btn ${active}" data-cat="${cat.id}">
+          <span>${cat.icon} ${cat.label}</span>
+          <span class="cat-pill-count">${count}</span>
+        </button>
+      `;
+    }).join('');
+
+    container.querySelectorAll('.cat-pill-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        const cat = (e.currentTarget as HTMLElement).getAttribute('data-cat') || 'all';
+        this.selectedCategory = cat;
+        this.renderHomeView();
+      });
+    });
+  }
+
+  private getFilteredQizHubSubjects(): Subject[] {
+    const q = this.searchQuery.toLowerCase();
+    let list = QIZHUB_SUBJECTS.filter(sub => {
+      if (this.selectedCategory !== 'all' && sub.category !== this.selectedCategory) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = `${sub.code} ${sub.title} ${sub.id} ${sub.subtitle}`.toLowerCase();
+      return haystack.includes(q);
+    });
+
+    list = [...list].sort((a, b) => {
+      if (this.sortBy === 'code_asc') {
+        return a.code.localeCompare(b.code);
+      }
+      if (this.sortBy === 'title_asc') {
+        return a.title.localeCompare(b.title, 'vi');
+      }
+      if (this.sortBy === 'progress') {
+        const pa = this.getSubjectQuickStats(a).answered;
+        const pb = this.getSubjectQuickStats(b).answered;
+        if (pb !== pa) return pb - pa;
+        return b.totalQuestions - a.totalQuestions;
+      }
+      return b.totalQuestions - a.totalQuestions || a.title.localeCompare(b.title, 'vi');
+    });
+
+    return list;
+  }
+
+  private renderEmptySearchState(): string {
+    return `
+      <div class="empty-search-state">
+        <div class="empty-search-icon">🔎</div>
+        <h3>Không tìm thấy môn học phù hợp</h3>
+        <p>Thử tìm theo mã môn (VD: <strong>SWR302</strong>, <strong>PRF192</strong>, <strong>MLN131</strong>) hoặc chọn nhóm ngành "Tất cả".</p>
+      </div>
+    `;
+  }
+
+  private createQuizCardElement(sub: Subject): HTMLElement {
+    const stats = this.getSubjectQuickStats(sub);
+    const answeredCount = stats.answered;
+    const correctCount = stats.correct;
+    const wrongCount = stats.wrong;
 
     const pct = sub.totalQuestions > 0 
       ? Math.round((answeredCount / sub.totalQuestions) * 100) 
       : 0;
+
+    const setCount = Math.max(1, Math.ceil(sub.totalQuestions / 50));
+    const chipsHtml = sub.source === 'qizhub'
+      ? `
+        <div class="card-chips">
+          ${sub.chapterCount ? `<span class="card-chip">📖 ${sub.chapterCount} chủ đề</span>` : ''}
+          ${sub.totalQuestions > 50 ? `<span class="card-chip">📝 ${setCount} bộ 50 câu</span>` : ''}
+          <span class="card-chip">💡 Có lời giải</span>
+        </div>
+      `
+      : '';
 
     const card = document.createElement('div');
     card.className = `subject-card modern-card subject-${sub.id}`;
     card.innerHTML = `
       <div class="card-top-content">
         <div class="card-header-bar">
-          <span class="card-code-tag">${sub.code}</span>
+          <span class="card-code-tag" style="color: ${sub.themeColor}; border-color: ${sub.themeColor}44; background: ${sub.themeColor}1a;">${escapeHtml(sub.icon)} ${escapeHtml(sub.code)}</span>
           <span class="card-qcount-tag">${sub.totalQuestions} CÂU HỎI</span>
         </div>
 
         <div class="card-body-content">
-          <h4 class="card-title">${sub.title}</h4>
-          <div class="card-subtitle">${sub.subtitle}</div>
-          <p class="card-desc">${sub.description}</p>
+          <h4 class="card-title">${escapeHtml(sub.title)}</h4>
+          <div class="card-subtitle">${escapeHtml(sub.subtitle)}</div>
+          <p class="card-desc">${escapeHtml(sub.description)}</p>
+          ${chipsHtml}
         </div>
       </div>
 
@@ -660,23 +1058,23 @@ class AppRouter {
             <span class="progress-pct">${answeredCount}/${sub.totalQuestions} (${pct}%)</span>
           </div>
           <div class="progress-track">
-            <div class="progress-bar-fill" style="width: ${pct}%"></div>
+            <div class="progress-bar-fill" style="width: ${pct}%; background: ${sub.gradient};"></div>
           </div>
           <div class="progress-stats-row">
             <span class="progress-stat-correct">Đúng: ${correctCount}</span>
             <span class="progress-stat-wrong">Sai: ${wrongCount}</span>
-            <span class="progress-stat-unanswered">Còn lại: ${sub.totalQuestions - answeredCount}</span>
+            <span class="progress-stat-unanswered">Còn lại: ${Math.max(0, sub.totalQuestions - answeredCount)}</span>
           </div>
         </div>
 
-        <button class="btn btn-primary btn-start-subject" data-subject-id="${sub.id}">
+        <button class="btn btn-primary btn-start-subject" data-subject-id="${escapeHtml(sub.id)}">
           <span>${answeredCount > 0 ? 'Tiếp Tục Luyện Thi ➔' : 'Bắt Đầu Luyện Thi ➔'}</span>
         </button>
       </div>
     `;
 
     card.querySelector('.btn-start-subject')?.addEventListener('click', () => {
-      window.location.hash = `#quiz?subject=${sub.id}`;
+      window.location.hash = `#quiz?subject=${encodeURIComponent(sub.id)}`;
     });
 
     return card;
@@ -727,20 +1125,40 @@ class AppRouter {
     return this.subjectStates[this.activeSubject.id];
   }
 
+  private getSubsetQuestions(): Question[] {
+    if (!this.activeSubject) return [];
+    const state = this.getCurrentState();
+    const subset = state.activeSubset || 'all';
+    const all = this.activeSubject.questions;
+
+    if (subset === 'all') return all;
+    if (subset.startsWith('set:')) {
+      const setIdx = parseInt(subset.slice(4), 10) || 0;
+      return all.slice(setIdx * 50, (setIdx + 1) * 50);
+    }
+    if (subset.startsWith('ch:')) {
+      const chName = subset.slice(3);
+      return all.filter(q => q.chapter === chName);
+    }
+    return all;
+  }
+
   private getActiveQuestions(): Question[] {
     if (!this.activeSubject) return [];
     const state = this.getCurrentState();
+    const base = this.getSubsetQuestions();
     if (state.filterMode === 'wrong_only' && state.lastWrongQuestionIds.length > 0) {
-      return this.activeSubject.questions.filter(q => state.lastWrongQuestionIds.includes(q.id));
+      const filtered = base.filter(q => state.lastWrongQuestionIds.includes(q.id));
+      return filtered.length > 0 ? filtered : this.activeSubject.questions.filter(q => state.lastWrongQuestionIds.includes(q.id));
     }
-    return this.activeSubject.questions;
+    return base;
   }
 
   private selectAnswerForCurrent(optionIndex: number) {
     const activeQuestions = this.getActiveQuestions();
     if (!activeQuestions || activeQuestions.length === 0) return;
     const currentQ = activeQuestions[this.getCurrentState().currentIndex];
-    if (currentQ) {
+    if (currentQ && optionIndex >= 0 && optionIndex < currentQ.options.length) {
       this.selectAnswer(currentQ.id, optionIndex);
     }
   }
@@ -1006,15 +1424,19 @@ class AppRouter {
 
     let codeSnippetHtml = '';
     if (q.codeSnippet) {
-      codeSnippetHtml = `<pre class="code-snippet-box"><code>${q.codeSnippet}</code></pre>`;
+      codeSnippetHtml = `<pre class="code-snippet-box"><code>${escapeHtml(q.codeSnippet)}</code></pre>`;
     }
+
+    const chapterBadgeHtml = q.chapter
+      ? `<span class="question-chapter-badge">📖 ${escapeHtml(q.chapter)}</span>`
+      : '';
 
     const multiBadgeHtml = isMultiChoice 
       ? `<span class="multi-choice-badge">☑️ Chọn nhiều đáp án (${targetAnsArray.length} đáp án đúng)</span>`
       : ``;
 
     const optionsHtml = q.options.map((opt, idx) => {
-      const letter = ['A', 'B', 'C', 'D', 'E', 'F'][idx] || `${idx + 1}`;
+      const letter = optionLetter(idx);
       let btnClass = 'option-btn';
       const isSelected = userAnsArray.includes(idx);
       const isTarget = targetAnsArray.includes(idx);
@@ -1039,7 +1461,7 @@ class AppRouter {
         <button class="${btnClass}" data-opt-idx="${idx}">
           <span class="option-indicator">${letter}</span>
           ${checkIndicator}
-          <span class="option-text">${opt}</span>
+          <span class="option-text">${escapeHtml(opt)}</span>
         </button>
       `;
     }).join('');
@@ -1049,7 +1471,7 @@ class AppRouter {
       const expStatusClass = isCorrect ? 'correct' : 'wrong';
       const expTitle = isCorrect ? '✅ Chính xác!' : '❌ Chưa chính xác!';
       
-      const correctLetters = targetAnsArray.map(i => ['A', 'B', 'C', 'D', 'E', 'F'][i]).join(', ');
+      const correctLetters = targetAnsArray.map(i => optionLetter(i)).join(', ');
       const defaultExp = isCorrect
         ? `Bạn đã chọn đúng phương án ${correctLetters}.`
         : `Đáp án đúng là ${correctLetters}.`;
@@ -1059,7 +1481,7 @@ class AppRouter {
           <div class="explanation-header">
             <span>${expTitle}</span>
           </div>
-          <p class="explanation-text">${q.explanation || defaultExp}</p>
+          <p class="explanation-text">${escapeHtml(q.explanation || defaultExp)}</p>
         </div>
       `;
     }
@@ -1067,10 +1489,13 @@ class AppRouter {
     container.innerHTML = `
       <div class="card question-card">
         <div class="question-header">
-          <span class="question-index">CÂU HỎI ${q.id} / ${this.activeSubject?.totalQuestions}</span>
+          <div class="question-header-left">
+            <span class="question-index">CÂU HỎI ${q.id} / ${this.activeSubject?.totalQuestions}</span>
+            ${chapterBadgeHtml}
+          </div>
           ${multiBadgeHtml}
         </div>
-        <h2 class="question-title">${q.question}</h2>
+        <h2 class="question-title">${escapeHtml(q.question)}</h2>
         ${codeSnippetHtml}
         <div class="options-grid">
           ${optionsHtml}

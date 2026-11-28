@@ -1,4 +1,5 @@
-import { Subject } from './types';
+import { Subject, Question } from './types';
+import { QIZHUB_SUBJECTS, QIZHUB_CATEGORIES } from './qizhub_catalog';
 import { SBA301_QUESTIONS } from './sba301';
 import { DBI202_EXAM1_QUESTIONS } from './dbi202_exam1';
 import { DBI202_EXAM2_QUESTIONS } from './dbi202_exam2';
@@ -213,6 +214,44 @@ export const SUBJECTS: Subject[] = [
   }
 ];
 
+export { QIZHUB_SUBJECTS, QIZHUB_CATEGORIES };
+
+export const ALL_SUBJECTS: Subject[] = [...SUBJECTS, ...QIZHUB_SUBJECTS];
+
+const inflightLoads = new Map<string, Promise<Question[]>>();
+
 export function getSubjectById(id: string): Subject | undefined {
-  return SUBJECTS.find(s => s.id === id);
+  return ALL_SUBJECTS.find(s => s.id === id);
+}
+
+export async function loadSubjectQuestions(subject: Subject): Promise<Question[]> {
+  if (subject.questions.length > 0 || !subject.dataUrl) {
+    return subject.questions;
+  }
+
+  const existing = inflightLoads.get(subject.id);
+  if (existing) {
+    return existing;
+  }
+
+  const promise = fetch(subject.dataUrl)
+    .then(res => {
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} khi tải dữ liệu môn ${subject.code}`);
+      }
+      return res.json() as Promise<Question[]>;
+    })
+    .then(questions => {
+      subject.questions = questions;
+      subject.totalQuestions = questions.length;
+      inflightLoads.delete(subject.id);
+      return questions;
+    })
+    .catch(err => {
+      inflightLoads.delete(subject.id);
+      throw err;
+    });
+
+  inflightLoads.set(subject.id, promise);
+  return promise;
 }

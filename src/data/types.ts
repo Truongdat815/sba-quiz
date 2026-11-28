@@ -6,6 +6,7 @@ export interface Question {
   explanation?: string;
   codeSnippet?: string;
   image?: string;
+  chapter?: string;
 }
 
 export interface Subject {
@@ -20,4 +21,8 @@ export interface Subject {
   gradient: string;
   totalQuestions: number;
   questions: Question[];
+  category?: string;
+  chapterCount?: number;
+  source?: 'builtin' | 'qizhub';
+  dataUrl?: string;
 }
