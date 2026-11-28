@@ -11,6 +11,8 @@ import { PEExam } from './data/pe_types';
 import { PE_EXAMS, getPEExamById } from './data/pe_exams';
 import { peSimulator } from './pe_simulator';
 
+const COMBO_SIZE = 50;
+
 interface SubjectState {
   userAnswers: Record<number, number | number[]>;
   lastWrongQuestionIds: number[];
@@ -58,8 +60,22 @@ export function isQuestionCorrect(q: Question, userAnswer: number | number[] | u
   }
 }
 
+function isQuestionGraded(
+  q: Question,
+  userAnswer: number | number[] | undefined,
+  forcedGradedIds?: Set<number>
+): boolean {
+  if (userAnswer === undefined) return false;
+  if (!Array.isArray(q.answer)) return true;
+  if (forcedGradedIds?.has(q.id)) return true;
+  const chosenCount = Array.isArray(userAnswer) ? userAnswer.length : 1;
+  return chosenCount >= q.answer.length;
+}
+
 class AppRouter {
   private activeSubject: Subject | null = null;
+  private activeComboSubject: Subject | null = null;
+  private comboHubMode: 'sets' | 'chapters' = 'sets';
   private activePEExam: PEExam | null = null;
   private currentPEQIndex: number = 0;
   private currentHomeFolder: 'all' | 'qizhub' | 'sba301' | 'dbi202' | 'hcm202' = 'all';
@@ -73,6 +89,7 @@ class AppRouter {
   private isHintShowingMap: Record<number, boolean> = {};
 
   private subjectStates: Record<string, SubjectState> = {};
+  private forcedGradedMap: Record<string, Set<number>> = {};
 
   constructor() {
     this.initSubjectStates();
@@ -114,21 +131,31 @@ class AppRouter {
     }
   }
 
+  private getForcedGradedSet(subjectId: string): Set<number> {
+    if (!this.forcedGradedMap[subjectId]) {
+      this.forcedGradedMap[subjectId] = new Set<number>();
+    }
+    return this.forcedGradedMap[subjectId];
+  }
+
   private getSubjectQuickStats(sub: Subject): SubjectQuickStats {
     const state = this.subjectStates[sub.id];
     const answeredCount = state ? Object.keys(state.userAnswers).length : 0;
 
     if (sub.questions.length > 0 && state) {
+      const forced = this.getForcedGradedSet(sub.id);
+      let gradedAnswered = 0;
       let correctCount = 0;
       let wrongCount = 0;
       sub.questions.forEach(q => {
         const uAns = state.userAnswers[q.id];
-        if (uAns !== undefined) {
+        if (isQuestionGraded(q, uAns, forced)) {
+          gradedAnswered++;
           if (isQuestionCorrect(q, uAns)) correctCount++;
           else wrongCount++;
         }
       });
-      return { answered: answeredCount, correct: correctCount, wrong: wrongCount };
+      return { answered: gradedAnswered, correct: correctCount, wrong: wrongCount };
     }
 
     // For lazy-loaded subjects whose JSON hasn't been fetched yet, read cached summary stats
@@ -165,20 +192,19 @@ class AppRouter {
 
       const sub = getSubjectById(subjectId);
       if (sub && sub.questions.length > 0) {
+        const forced = this.getForcedGradedSet(subjectId);
+        let answered = 0;
         let correct = 0;
         let wrong = 0;
         sub.questions.forEach(q => {
           const uAns = state.userAnswers[q.id];
-          if (uAns !== undefined) {
+          if (isQuestionGraded(q, uAns, forced)) {
+            answered++;
             if (isQuestionCorrect(q, uAns)) correct++;
             else wrong++;
           }
         });
-        const stats: SubjectQuickStats = {
-          answered: Object.keys(state.userAnswers).length,
-          correct,
-          wrong
-        };
+        const stats: SubjectQuickStats = { answered, correct, wrong };
         localStorage.setItem(`quiz_${subjectId}_stats`, JSON.stringify(stats));
       }
     } catch (e) {
@@ -190,7 +216,11 @@ class AppRouter {
     window.addEventListener('hashchange', () => this.handleRoute());
 
     document.getElementById('btn-back-home')?.addEventListener('click', () => {
-      window.location.hash = '#home';
+      if (this.activeSubject && this.activeSubject.totalQuestions > COMBO_SIZE) {
+        window.location.hash = `#subject?id=${encodeURIComponent(this.activeSubject.id)}`;
+      } else {
+        window.location.hash = '#home';
+      }
     });
 
     document.getElementById('btn-pe-back-home')?.addEventListener('click', () => {
@@ -216,9 +246,14 @@ class AppRouter {
       btn.addEventListener('click', (e) => {
         const folder = (e.currentTarget as HTMLElement).getAttribute('data-folder') as 'all' | 'qizhub' | 'sba301' | 'dbi202' | 'hcm202';
         if (folder) {
+          this.activeComboSubject = null;
           this.currentHomeFolder = folder;
           this.currentDBISubfolder = 'all';
-          this.renderHomeView();
+          if (window.location.hash.startsWith('#subject')) {
+            window.location.hash = '#home';
+          } else {
+            this.renderHomeView();
+          }
         }
       });
     });
@@ -238,12 +273,18 @@ class AppRouter {
     const subsetSelect = document.getElementById('quiz-subset-select') as HTMLSelectElement | null;
     subsetSelect?.addEventListener('change', () => {
       if (!this.activeSubject) return;
+      const newSubset = subsetSelect.value || 'all';
       const state = this.getCurrentState();
-      state.activeSubset = subsetSelect.value || 'all';
+      state.activeSubset = newSubset;
       state.filterMode = 'all';
       state.currentIndex = 0;
       this.saveSubjectState(this.activeSubject.id);
-      this.renderQuizView();
+      const targetHash = `#quiz?subject=${encodeURIComponent(this.activeSubject.id)}&subset=${encodeURIComponent(newSubset)}`;
+      if (window.location.hash !== targetHash) {
+        window.location.hash = targetHash;
+      } else {
+        this.renderQuizView();
+      }
     });
 
     document.querySelectorAll('#dbi-subfolder-nav .subfolder-tab').forEach(btn => {
@@ -257,6 +298,11 @@ class AppRouter {
     });
 
     document.getElementById('btn-home-back')?.addEventListener('click', () => {
+      if (this.activeComboSubject) {
+        this.activeComboSubject = null;
+        window.location.hash = '#home';
+        return;
+      }
       if (this.currentDBISubfolder !== 'all') {
         this.currentDBISubfolder = 'all';
       } else {
@@ -328,7 +374,11 @@ class AppRouter {
 
       if (this.activeSubject) {
         if (e.key === 'Escape') {
-          window.location.hash = '#home';
+          if (this.activeSubject.totalQuestions > COMBO_SIZE) {
+            window.location.hash = `#subject?id=${encodeURIComponent(this.activeSubject.id)}`;
+          } else {
+            window.location.hash = '#home';
+          }
           return;
         }
 
@@ -398,12 +448,46 @@ class AppRouter {
     if (hash.startsWith('#quiz')) {
       const params = new URLSearchParams(hash.replace(/^#quiz\??/, ''));
       const subjectId = params.get('subject') || 'sba301';
+      const subsetParam = params.get('subset');
       const subject = getSubjectById(subjectId);
 
       if (subject) {
         this.activeSubject = subject;
         this.activePEExam = null;
+        const state = this.getCurrentState();
+        if (subsetParam !== null) {
+          if (state.activeSubset !== subsetParam) {
+            state.activeSubset = subsetParam;
+            state.filterMode = 'all';
+            state.currentIndex = 0;
+          }
+        }
         await this.showQuizView();
+        return;
+      }
+    } else if (hash.startsWith('#subject')) {
+      const params = new URLSearchParams(hash.replace(/^#subject\??/, ''));
+      const subjectId = params.get('id') || '';
+      const subject = getSubjectById(subjectId);
+
+      if (subject) {
+        this.activeSubject = null;
+        this.activePEExam = null;
+        this.activeComboSubject = subject;
+        this.comboHubMode = 'sets';
+        this.showHomeView();
+        // Background-load questions so each combo card shows exact correct/wrong & chapter list
+        if (subject.questions.length === 0 && subject.dataUrl) {
+          loadSubjectQuestions(subject)
+            .then(() => {
+              if (this.activeComboSubject?.id === subject.id && !this.activeSubject && !this.activePEExam) {
+                this.renderHomeView();
+              }
+            })
+            .catch(() => {
+              // ignore silent background prefetch error
+            });
+        }
         return;
       }
     } else if (hash.startsWith('#pe')) {
@@ -413,6 +497,7 @@ class AppRouter {
 
       if (peExam) {
         this.activeSubject = null;
+        this.activeComboSubject = null;
         this.activePEExam = peExam;
         this.showPEView();
         return;
@@ -420,6 +505,7 @@ class AppRouter {
     }
 
     this.activeSubject = null;
+    this.activeComboSubject = null;
     this.activePEExam = null;
     this.showHomeView();
   }
@@ -591,7 +677,7 @@ class AppRouter {
 
     // Update Top Subject Tabs Active State
     document.querySelectorAll('#home-subject-nav .nav-folder-btn').forEach(btn => {
-      if (btn.getAttribute('data-folder') === this.currentHomeFolder) {
+      if (!this.activeComboSubject && btn.getAttribute('data-folder') === this.currentHomeFolder) {
         btn.classList.add('active');
       } else {
         btn.classList.remove('active');
@@ -599,7 +685,7 @@ class AppRouter {
     });
 
     // Update DBI Subfolder Tabs Active State
-    if (this.currentHomeFolder === 'dbi202') {
+    if (!this.activeComboSubject && this.currentHomeFolder === 'dbi202') {
       dbiSubfolderNav?.classList.remove('hidden');
       document.querySelectorAll('#dbi-subfolder-nav .subfolder-tab').forEach(btn => {
         if (btn.getAttribute('data-subfolder') === this.currentDBISubfolder) {
@@ -614,7 +700,7 @@ class AppRouter {
 
     // Show/hide QizHub search & category controls
     const qizhubControls = document.getElementById('qizhub-controls-bar');
-    if (this.currentHomeFolder === 'all' || this.currentHomeFolder === 'qizhub') {
+    if (!this.activeComboSubject && (this.currentHomeFolder === 'all' || this.currentHomeFolder === 'qizhub')) {
       qizhubControls?.classList.remove('hidden');
       this.renderCategoryPills();
     } else {
@@ -622,7 +708,16 @@ class AppRouter {
     }
 
     // Update Breadcrumbs
-    if (this.currentHomeFolder === 'all') {
+    if (this.activeComboSubject) {
+      breadcrumbBar?.classList.remove('hidden');
+      if (breadcrumb) {
+        breadcrumb.innerHTML = `<span style="cursor:pointer;" id="bc-home-root">Trang Chủ</span> <span class="bc-sep">/</span> <span class="bc-curr">${escapeHtml(this.activeComboSubject.icon)} ${escapeHtml(this.activeComboSubject.code)} — Chọn Combo Luyện Thi</span>`;
+        document.getElementById('bc-home-root')?.addEventListener('click', () => {
+          this.activeComboSubject = null;
+          window.location.hash = '#home';
+        });
+      }
+    } else if (this.currentHomeFolder === 'all') {
       breadcrumbBar?.classList.add('hidden');
     } else {
       breadcrumbBar?.classList.remove('hidden');
@@ -679,6 +774,12 @@ class AppRouter {
     if (rateQElem) {
       const rate = totalAllCompleted > 0 ? Math.round((totalAllCorrect / totalAllCompleted) * 100) : 0;
       rateQElem.textContent = `${rate}%`;
+    }
+
+    // ================== CASE 0: SUBJECT COMBO HUB VIEW ==================
+    if (this.activeComboSubject) {
+      this.renderSubjectComboHub(this.activeComboSubject, subjectsGrid, titleElem, subtitleElem);
+      return;
     }
 
     // ================== CASE 1: ALL SUBJECTS VIEW ==================
@@ -1023,16 +1124,28 @@ class AppRouter {
       ? Math.round((answeredCount / sub.totalQuestions) * 100) 
       : 0;
 
-    const setCount = Math.max(1, Math.ceil(sub.totalQuestions / 50));
+    const setCount = Math.max(1, Math.ceil(sub.totalQuestions / COMBO_SIZE));
+    const hasCombos = sub.totalQuestions > COMBO_SIZE;
     const chipsHtml = sub.source === 'qizhub'
       ? `
         <div class="card-chips">
+          ${hasCombos ? `<span class="card-chip">📝 ${setCount} combo (50 câu/combo)</span>` : ''}
           ${sub.chapterCount ? `<span class="card-chip">📖 ${sub.chapterCount} chủ đề</span>` : ''}
-          ${sub.totalQuestions > 50 ? `<span class="card-chip">📝 ${setCount} bộ 50 câu</span>` : ''}
           <span class="card-chip">💡 Có lời giải</span>
         </div>
       `
-      : '';
+      : hasCombos
+        ? `
+          <div class="card-chips">
+            <span class="card-chip">📝 ${setCount} combo (50 câu/combo)</span>
+            <span class="card-chip">📚 Hỗ trợ học trọn bộ</span>
+          </div>
+        `
+        : '';
+
+    const ctaText = hasCombos
+      ? (answeredCount > 0 ? `Mở ${setCount} Combo & Tiếp Tục ➔` : `Chọn Combo Luyện (${setCount} combo) ➔`)
+      : (answeredCount > 0 ? 'Tiếp Tục Luyện Thi ➔' : 'Bắt Đầu Luyện Thi ➔');
 
     const card = document.createElement('div');
     card.className = `subject-card modern-card subject-${sub.id}`;
@@ -1068,16 +1181,274 @@ class AppRouter {
         </div>
 
         <button class="btn btn-primary btn-start-subject" data-subject-id="${escapeHtml(sub.id)}">
-          <span>${answeredCount > 0 ? 'Tiếp Tục Luyện Thi ➔' : 'Bắt Đầu Luyện Thi ➔'}</span>
+          <span>${ctaText}</span>
         </button>
       </div>
     `;
 
     card.querySelector('.btn-start-subject')?.addEventListener('click', () => {
-      window.location.hash = `#quiz?subject=${encodeURIComponent(sub.id)}`;
+      if (hasCombos) {
+        window.location.hash = `#subject?id=${encodeURIComponent(sub.id)}`;
+      } else {
+        window.location.hash = `#quiz?subject=${encodeURIComponent(sub.id)}&subset=all`;
+      }
     });
 
     return card;
+  }
+
+  private computeSubsetStats(sub: Subject, questionList: Question[], startIdFallback?: number, endIdFallback?: number): SubjectQuickStats {
+    const state = this.subjectStates[sub.id] || this.loadSubjectState(sub.id);
+    const forced = this.getForcedGradedSet(sub.id);
+
+    if (questionList.length > 0) {
+      let answered = 0;
+      let correct = 0;
+      let wrong = 0;
+      questionList.forEach(q => {
+        const uAns = state.userAnswers[q.id];
+        if (isQuestionGraded(q, uAns, forced)) {
+          answered++;
+          if (isQuestionCorrect(q, uAns)) correct++;
+          else wrong++;
+        }
+      });
+      return { answered, correct, wrong };
+    }
+
+    // Before lazy JSON finishes loading, count answered IDs in [startId, endId]
+    if (startIdFallback !== undefined && endIdFallback !== undefined) {
+      let answered = 0;
+      for (let id = startIdFallback; id <= endIdFallback; id++) {
+        if (state.userAnswers[id] !== undefined) answered++;
+      }
+      return { answered, correct: 0, wrong: 0 };
+    }
+
+    return { answered: 0, correct: 0, wrong: 0 };
+  }
+
+  private renderSubjectComboHub(
+    sub: Subject,
+    subjectsGrid: HTMLElement,
+    titleElem: HTMLElement | null,
+    subtitleElem: HTMLElement | null
+  ) {
+    const total = sub.totalQuestions;
+    const setCount = Math.ceil(total / COMBO_SIZE);
+    const comboDistribution = Array.from({ length: setCount }, (_, i) => {
+      const start = i * COMBO_SIZE + 1;
+      const end = Math.min(total, (i + 1) * COMBO_SIZE);
+      return end - start + 1;
+    }).join(' + ');
+
+    if (titleElem) titleElem.textContent = `${sub.icon} ${sub.code} — ${sub.title}`;
+    if (subtitleElem) {
+      subtitleElem.textContent = `Tổng ${total} câu hỏi • Chia sẵn thành ${setCount} combo theo thứ tự (${comboDistribution}) hoặc học trọn bộ 1 lượt.`;
+    }
+
+    // Build chapter groups if questions are loaded
+    const chapterMap = new Map<string, Question[]>();
+    if (sub.questions.length > 0) {
+      for (const q of sub.questions) {
+        if (q.chapter) {
+          const arr = chapterMap.get(q.chapter) || [];
+          arr.push(q);
+          chapterMap.set(q.chapter, arr);
+        }
+      }
+    }
+    const chapters = Array.from(chapterMap.entries());
+    const hasChapters = chapters.length > 1;
+    if (!hasChapters && this.comboHubMode === 'chapters') {
+      this.comboHubMode = 'sets';
+    }
+
+    // 1. Full-Bank Hero Card (spans full width)
+    const fullStats = this.getSubjectQuickStats(sub);
+    const fullPct = total > 0 ? Math.round((fullStats.answered / total) * 100) : 0;
+
+    const heroCard = document.createElement('div');
+    heroCard.className = 'subject-card modern-card combo-full-hero';
+    heroCard.innerHTML = `
+      <div class="combo-hero-main">
+        <div class="combo-hero-info">
+          <div class="card-header-bar" style="margin-bottom: 0.65rem;">
+            <span class="card-code-tag" style="color: ${sub.themeColor}; border-color: ${sub.themeColor}55; background: ${sub.themeColor}1f;">📚 TOÀN BỘ NGÂN HÀNG</span>
+            <span class="card-qcount-tag">${total} CÂU • 1 LƯỢT</span>
+          </div>
+          <h4 class="card-title">Học Toàn Bộ ${total} Câu Trong 1 Lượt</h4>
+          <p class="card-desc" style="margin-bottom: 0.75rem; -webkit-line-clamp: 3;">${escapeHtml(sub.description)}</p>
+          <div class="card-chips">
+            <span class="card-chip">📝 ${setCount} combo 50 câu theo thứ tự</span>
+            ${hasChapters ? `<span class="card-chip">📖 ${chapters.length} chủ đề / chương</span>` : ''}
+            <span class="card-chip">🔄 Tiến độ đồng bộ tự động giữa các combo</span>
+          </div>
+        </div>
+        <div class="combo-hero-side">
+          <div class="subject-progress-box" style="margin-bottom: 0.9rem;">
+            <div class="progress-header">
+              <span>Tổng tiến độ môn</span>
+              <span class="progress-pct">${fullStats.answered}/${total} (${fullPct}%)</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-bar-fill" style="width: ${fullPct}%; background: ${sub.gradient};"></div>
+            </div>
+            <div class="progress-stats-row">
+              <span class="progress-stat-correct">Đúng: ${fullStats.correct}</span>
+              <span class="progress-stat-wrong">Sai: ${fullStats.wrong}</span>
+              <span class="progress-stat-unanswered">Còn lại: ${Math.max(0, total - fullStats.answered)}</span>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-start-full-bank" style="width: 100%;">
+            <span>${fullStats.answered > 0 ? `Tiếp Tục Học Toàn Bộ (${total} câu) ➔` : `Học Toàn Bộ ${total} Câu ➔`}</span>
+          </button>
+        </div>
+      </div>
+    `;
+    heroCard.querySelector('.btn-start-full-bank')?.addEventListener('click', () => {
+      window.location.hash = `#quiz?subject=${encodeURIComponent(sub.id)}&subset=all`;
+    });
+    subjectsGrid.appendChild(heroCard);
+
+    // 2. Mode switcher bar (Combo 50 câu vs Theo chương)
+    const switcherBar = document.createElement('div');
+    switcherBar.className = 'combo-mode-bar';
+    switcherBar.innerHTML = `
+      <div class="combo-mode-tabs">
+        <button class="combo-mode-btn ${this.comboHubMode === 'sets' ? 'active' : ''}" data-mode="sets">
+          📝 Chia Theo Combo 50 Câu (${setCount} combo)
+        </button>
+        ${hasChapters ? `
+          <button class="combo-mode-btn ${this.comboHubMode === 'chapters' ? 'active' : ''}" data-mode="chapters">
+            📖 Chia Theo Chương / Chủ Đề (${chapters.length} chương)
+          </button>
+        ` : ''}
+      </div>
+      <span class="combo-mode-summary">Học lần lượt từng combo 50 câu cho dễ nhớ — làm xong combo nào tính tiến độ combo đó!</span>
+    `;
+    switcherBar.querySelectorAll('.combo-mode-btn').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        const mode = (e.currentTarget as HTMLElement).getAttribute('data-mode') as 'sets' | 'chapters';
+        if (mode) {
+          this.comboHubMode = mode;
+          this.renderHomeView();
+        }
+      });
+    });
+    subjectsGrid.appendChild(switcherBar);
+
+    // 3A. Render Sequential 50-Question Combo Cards
+    if (this.comboHubMode === 'sets') {
+      for (let i = 0; i < setCount; i++) {
+        const start = i * COMBO_SIZE + 1;
+        const end = Math.min(total, (i + 1) * COMBO_SIZE);
+        const count = end - start + 1;
+        const slice = sub.questions.length > 0 ? sub.questions.slice(i * COMBO_SIZE, (i + 1) * COMBO_SIZE) : [];
+        const stats = this.computeSubsetStats(sub, slice, start, end);
+        const pct = count > 0 ? Math.round((stats.answered / count) * 100) : 0;
+        const isDone = stats.answered >= count && count > 0;
+        const statusBadge = isDone
+          ? `<span class="combo-status-badge done">✅ Đã xong</span>`
+          : stats.answered > 0
+            ? `<span class="combo-status-badge in-progress">🔥 Đang học</span>`
+            : `<span class="combo-status-badge todo">Chưa học</span>`;
+
+        const card = document.createElement('div');
+        card.className = `subject-card modern-card combo-card ${isDone ? 'combo-done' : ''}`;
+        card.innerHTML = `
+          <div class="card-top-content">
+            <div class="card-header-bar">
+              <span class="card-code-tag" style="color: ${sub.themeColor}; border-color: ${sub.themeColor}44; background: ${sub.themeColor}1a;">COMBO ${i + 1} / ${setCount}</span>
+              <div style="display:flex; align-items:center; gap:0.45rem;">
+                ${statusBadge}
+                <span class="card-qcount-tag">${count} CÂU</span>
+              </div>
+            </div>
+
+            <div class="card-body-content">
+              <h4 class="card-title">Combo ${i + 1}: Câu ${start} – ${end}</h4>
+              <div class="card-subtitle">${escapeHtml(sub.code)} • Phần ${i + 1} theo đúng thứ tự ngân hàng</div>
+            </div>
+          </div>
+
+          <div class="card-bottom-content">
+            <div class="subject-progress-box" style="margin-bottom: 1rem;">
+              <div class="progress-header">
+                <span>Tiến độ Combo ${i + 1}</span>
+                <span class="progress-pct">${stats.answered}/${count} (${pct}%)</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-bar-fill" style="width: ${pct}%; background: ${sub.gradient};"></div>
+              </div>
+              <div class="progress-stats-row">
+                <span class="progress-stat-correct">Đúng: ${stats.correct}</span>
+                <span class="progress-stat-wrong">Sai: ${stats.wrong}</span>
+                <span class="progress-stat-unanswered">Còn lại: ${Math.max(0, count - stats.answered)}</span>
+              </div>
+            </div>
+
+            <button class="btn btn-primary btn-start-combo" style="width: 100%;">
+              <span>${isDone ? `Ôn Lại Combo ${i + 1} ➔` : stats.answered > 0 ? `Tiếp Tục Combo ${i + 1} ➔` : `Học Combo ${i + 1} (${count} câu) ➔`}</span>
+            </button>
+          </div>
+        `;
+        card.querySelector('.btn-start-combo')?.addEventListener('click', () => {
+          window.location.hash = `#quiz?subject=${encodeURIComponent(sub.id)}&subset=${encodeURIComponent(`set:${i}`)}`;
+        });
+        subjectsGrid.appendChild(card);
+      }
+      return;
+    }
+
+    // 3B. Render Chapter Cards
+    chapters.forEach(([chapterName, qList], idx) => {
+      const count = qList.length;
+      const stats = this.computeSubsetStats(sub, qList);
+      const pct = count > 0 ? Math.round((stats.answered / count) * 100) : 0;
+      const isDone = stats.answered >= count && count > 0;
+
+      const card = document.createElement('div');
+      card.className = `subject-card modern-card combo-card ${isDone ? 'combo-done' : ''}`;
+      card.innerHTML = `
+        <div class="card-top-content">
+          <div class="card-header-bar">
+            <span class="card-code-tag" style="color: ${sub.themeColor}; border-color: ${sub.themeColor}44; background: ${sub.themeColor}1a;">CHƯƠNG ${idx + 1}</span>
+            <span class="card-qcount-tag">${count} CÂU</span>
+          </div>
+
+          <div class="card-body-content">
+            <h4 class="card-title">${escapeHtml(chapterName)}</h4>
+            <div class="card-subtitle">${escapeHtml(sub.code)} • ${count} câu hỏi thuộc chủ đề này</div>
+          </div>
+        </div>
+
+        <div class="card-bottom-content">
+          <div class="subject-progress-box" style="margin-bottom: 1rem;">
+            <div class="progress-header">
+              <span>Tiến độ chủ đề</span>
+              <span class="progress-pct">${stats.answered}/${count} (${pct}%)</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-bar-fill" style="width: ${pct}%; background: ${sub.gradient};"></div>
+            </div>
+            <div class="progress-stats-row">
+              <span class="progress-stat-correct">Đúng: ${stats.correct}</span>
+              <span class="progress-stat-wrong">Sai: ${stats.wrong}</span>
+              <span class="progress-stat-unanswered">Còn lại: ${Math.max(0, count - stats.answered)}</span>
+            </div>
+          </div>
+
+          <button class="btn btn-primary btn-start-combo" style="width: 100%;">
+            <span>${stats.answered > 0 ? 'Tiếp Tục Chủ Đề Này ➔' : `Học Chủ Đề Này (${count} câu) ➔`}</span>
+          </button>
+        </div>
+      `;
+      card.querySelector('.btn-start-combo')?.addEventListener('click', () => {
+        window.location.hash = `#quiz?subject=${encodeURIComponent(sub.id)}&subset=${encodeURIComponent(`ch:${chapterName}`)}`;
+      });
+      subjectsGrid.appendChild(card);
+    });
   }
 
   private createPECardElement(peExam: PEExam): HTMLElement {
@@ -1163,9 +1534,26 @@ class AppRouter {
     }
   }
 
+  private getSubsetLabel(sub: Subject, subset: string): string {
+    if (!subset || subset === 'all') {
+      return `Toàn bộ ngân hàng (${sub.totalQuestions} câu)`;
+    }
+    if (subset.startsWith('set:')) {
+      const setIdx = parseInt(subset.slice(4), 10) || 0;
+      const start = setIdx * COMBO_SIZE + 1;
+      const end = Math.min(sub.totalQuestions, (setIdx + 1) * COMBO_SIZE);
+      return `Combo ${setIdx + 1} (Câu ${start} – ${end})`;
+    }
+    if (subset.startsWith('ch:')) {
+      return subset.slice(3);
+    }
+    return `Toàn bộ (${sub.totalQuestions} câu)`;
+  }
+
   private selectAnswer(questionId: number, optionIndex: number) {
     if (!this.activeSubject) return;
     const state = this.getCurrentState();
+    const forced = this.getForcedGradedSet(this.activeSubject.id);
     const q = this.activeSubject.questions.find(item => item.id === questionId);
     if (!q) return;
 
@@ -1187,31 +1575,55 @@ class AppRouter {
         currentSelection.sort((a, b) => a - b);
       }
 
+      // If user unselects below required count, allow re-selecting without spoiled feedback
+      if (currentSelection.length < (q.answer as number[]).length) {
+        forced.delete(questionId);
+      }
+
       if (currentSelection.length > 0) {
         state.userAnswers[questionId] = currentSelection;
       } else {
         delete state.userAnswers[questionId];
+        forced.delete(questionId);
       }
     } else {
       state.userAnswers[questionId] = optionIndex;
     }
 
-    const updatedUserAns = state.userAnswers[questionId];
-    if (updatedUserAns !== undefined) {
-      if (!isQuestionCorrect(q, updatedUserAns)) {
-        if (!state.lastWrongQuestionIds.includes(questionId)) {
-          state.lastWrongQuestionIds.push(questionId);
-        }
-      } else {
-        state.lastWrongQuestionIds = state.lastWrongQuestionIds.filter(id => id !== questionId);
-        if (state.pendingRetryQueue) {
-          state.pendingRetryQueue = state.pendingRetryQueue.filter(id => id !== questionId);
-        }
-      }
-    }
-
+    this.syncWrongTracking(q, state, forced);
     this.saveSubjectState(this.activeSubject.id);
     this.renderQuizView();
+  }
+
+  private checkMultiChoiceNow(questionId: number) {
+    if (!this.activeSubject) return;
+    const state = this.getCurrentState();
+    const forced = this.getForcedGradedSet(this.activeSubject.id);
+    const q = this.activeSubject.questions.find(item => item.id === questionId);
+    if (!q || state.userAnswers[questionId] === undefined) return;
+
+    forced.add(questionId);
+    this.syncWrongTracking(q, state, forced);
+    this.saveSubjectState(this.activeSubject.id);
+    this.renderQuizView();
+  }
+
+  private syncWrongTracking(q: Question, state: SubjectState, forced: Set<number>) {
+    const updatedUserAns = state.userAnswers[q.id];
+    if (isQuestionGraded(q, updatedUserAns, forced)) {
+      if (!isQuestionCorrect(q, updatedUserAns)) {
+        if (!state.lastWrongQuestionIds.includes(q.id)) {
+          state.lastWrongQuestionIds.push(q.id);
+        }
+      } else {
+        state.lastWrongQuestionIds = state.lastWrongQuestionIds.filter(id => id !== q.id);
+        if (state.pendingRetryQueue) {
+          state.pendingRetryQueue = state.pendingRetryQueue.filter(id => id !== q.id);
+        }
+      }
+    } else {
+      state.lastWrongQuestionIds = state.lastWrongQuestionIds.filter(id => id !== q.id);
+    }
   }
 
   private prevQuestion() {
@@ -1262,12 +1674,30 @@ class AppRouter {
 
   private resetAll() {
     if (!this.activeSubject) return;
-    const confirmReset = window.confirm(`Bạn có chắc chắn muốn xóa toàn bộ tiến độ làm bài môn ${this.activeSubject.code} và làm lại từ đầu không?`);
+    const state = this.getCurrentState();
+    const forced = this.getForcedGradedSet(this.activeSubject.id);
+    const isSubset = state.activeSubset && state.activeSubset !== 'all';
+    const subsetLabel = this.getSubsetLabel(this.activeSubject, state.activeSubset);
+    const confirmMsg = isSubset
+      ? `Bạn có chắc chắn muốn xóa tiến độ của "${subsetLabel}" để làm lại từ đầu không? (Các combo khác vẫn được giữ nguyên)`
+      : `Bạn có chắc chắn muốn xóa toàn bộ tiến độ làm bài môn ${this.activeSubject.code} và làm lại từ đầu không?`;
+
+    const confirmReset = window.confirm(confirmMsg);
     if (confirmReset) {
-      const state = this.getCurrentState();
-      state.userAnswers = {};
-      state.lastWrongQuestionIds = [];
-      state.pendingRetryQueue = [];
+      if (isSubset) {
+        const subsetIds = new Set(this.getSubsetQuestions().map(q => q.id));
+        subsetIds.forEach(id => {
+          delete state.userAnswers[id];
+          forced.delete(id);
+        });
+        state.lastWrongQuestionIds = state.lastWrongQuestionIds.filter(id => !subsetIds.has(id));
+        state.pendingRetryQueue = state.pendingRetryQueue.filter(id => !subsetIds.has(id));
+      } else {
+        state.userAnswers = {};
+        state.lastWrongQuestionIds = [];
+        state.pendingRetryQueue = [];
+        forced.clear();
+      }
       state.currentIndex = 0;
       state.filterMode = 'all';
       this.saveSubjectState(this.activeSubject.id);
@@ -1278,13 +1708,17 @@ class AppRouter {
   private retryWrong() {
     if (!this.activeSubject) return;
     const state = this.getCurrentState();
-    if (state.lastWrongQuestionIds.length === 0) return;
+    const forced = this.getForcedGradedSet(this.activeSubject.id);
+    const subsetIds = new Set(this.getSubsetQuestions().map(q => q.id));
+    const wrongInScope = state.lastWrongQuestionIds.filter(id => subsetIds.has(id));
+    if (wrongInScope.length === 0) return;
 
     state.filterMode = 'wrong_only';
-    state.pendingRetryQueue = [...state.lastWrongQuestionIds];
+    state.pendingRetryQueue = [...wrongInScope];
 
-    state.lastWrongQuestionIds.forEach(id => {
+    wrongInScope.forEach(id => {
       delete state.userAnswers[id];
+      forced.delete(id);
     });
 
     state.currentIndex = 0;
@@ -1296,6 +1730,22 @@ class AppRouter {
     if (!this.activeSubject) return;
     const sub = this.activeSubject;
     const state = this.getCurrentState();
+    const forced = this.getForcedGradedSet(sub.id);
+
+    const backBtn = document.getElementById('btn-back-home');
+    if (backBtn) {
+      if (sub.totalQuestions > COMBO_SIZE) {
+        backBtn.innerHTML = `<span class="icon">←</span> Danh Sách Combo`;
+        backBtn.title = 'Quay lại danh sách Combo của môn';
+      } else {
+        backBtn.innerHTML = `<span class="icon">←</span> Trang Chủ`;
+        backBtn.title = 'Quay lại danh sách môn học';
+      }
+    }
+
+    const subsetQuestions = this.getSubsetQuestions();
+    const subsetLabel = this.getSubsetLabel(sub, state.activeSubset);
+    const isSubset = state.activeSubset && state.activeSubset !== 'all';
 
     const quizBadge = document.getElementById('quiz-subject-badge');
     const quizTitle = document.getElementById('quiz-subject-title');
@@ -1307,7 +1757,12 @@ class AppRouter {
     }
     if (quizTitle) quizTitle.textContent = sub.title;
     if (quizSubtitle) {
-      quizSubtitle.innerHTML = `Mã đề: <span>${sub.code}</span> • ${sub.totalQuestions} câu`;
+      quizSubtitle.innerHTML = `<span>${escapeHtml(subsetLabel)}</span> • ${subsetQuestions.length} câu`;
+    }
+
+    const subsetSelect = document.getElementById('quiz-subset-select') as HTMLSelectElement | null;
+    if (subsetSelect && subsetSelect.value !== state.activeSubset) {
+      subsetSelect.value = state.activeSubset || 'all';
     }
 
     const activeQuestions = this.getActiveQuestions();
@@ -1316,23 +1771,23 @@ class AppRouter {
       state.currentIndex = Math.max(0, activeQuestions.length - 1);
     }
 
+    let answeredCount = 0;
     let correctCount = 0;
     let wrongCount = 0;
-    const allQuestions = sub.questions;
-    
-    allQuestions.forEach(q => {
+    const subsetIdSet = new Set(subsetQuestions.map(q => q.id));
+
+    subsetQuestions.forEach(q => {
       const uAns = state.userAnswers[q.id];
-      if (uAns !== undefined) {
+      if (isQuestionGraded(q, uAns, forced)) {
+        answeredCount++;
         if (isQuestionCorrect(q, uAns)) correctCount++;
         else wrongCount++;
       }
     });
 
-    const answeredCount = Object.keys(state.userAnswers).length;
-
     const progressText = document.getElementById('progress-text');
     if (progressText) {
-      progressText.textContent = `${answeredCount} / ${sub.totalQuestions}`;
+      progressText.textContent = `${answeredCount} / ${subsetQuestions.length}`;
     }
 
     const modeBadge = document.getElementById('mode-badge');
@@ -1340,11 +1795,18 @@ class AppRouter {
       modeBadge.textContent = `Đúng: ${correctCount} | Sai: ${wrongCount}`;
     }
 
+    const resetBtn = document.getElementById('btn-reset-all');
+    if (resetBtn) {
+      resetBtn.innerHTML = isSubset
+        ? `<span class="icon">🔄</span> Làm Lại Combo Này`
+        : `<span class="icon">🔄</span> Làm Lại Toàn Bộ`;
+    }
+
     const retryWrongBtn = document.getElementById('btn-retry-wrong') as HTMLButtonElement;
     if (retryWrongBtn) {
-      const wrongCountTotal = state.lastWrongQuestionIds.length;
-      retryWrongBtn.disabled = wrongCountTotal === 0;
-      retryWrongBtn.innerHTML = `<span class="icon">🎯</span> Làm Lại Các Câu Sai (${wrongCountTotal})`;
+      const wrongCountInScope = state.lastWrongQuestionIds.filter(id => subsetIdSet.has(id)).length;
+      retryWrongBtn.disabled = wrongCountInScope === 0;
+      retryWrongBtn.innerHTML = `<span class="icon">🎯</span> Làm Lại Các Câu Sai (${wrongCountInScope})`;
     }
 
     const filterNotice = document.getElementById('filter-notice');
@@ -1368,6 +1830,7 @@ class AppRouter {
     if (!gridContainer || !this.activeSubject) return;
 
     const state = this.getCurrentState();
+    const forced = this.getForcedGradedSet(this.activeSubject.id);
     gridContainer.innerHTML = '';
 
     activeQuestions.forEach((q, index) => {
@@ -1376,12 +1839,14 @@ class AppRouter {
       item.textContent = q.id.toString();
 
       const userAnswer = state.userAnswers[q.id];
-      if (userAnswer !== undefined) {
+      if (isQuestionGraded(q, userAnswer, forced)) {
         if (isQuestionCorrect(q, userAnswer)) {
           item.classList.add('correct');
         } else {
           item.classList.add('wrong');
         }
+      } else if (userAnswer !== undefined) {
+        item.classList.add('in-progress');
       }
 
       if (index === state.currentIndex) {
@@ -1403,16 +1868,17 @@ class AppRouter {
 
   private renderQuestionCard(activeQuestions: Question[]) {
     const container = document.getElementById('questions-container');
-    if (!container || activeQuestions.length === 0) return;
+    if (!container || activeQuestions.length === 0 || !this.activeSubject) return;
 
     const state = this.getCurrentState();
+    const forced = this.getForcedGradedSet(this.activeSubject.id);
     const q = activeQuestions[state.currentIndex];
     if (!q) return;
 
     const userAnswer = state.userAnswers[q.id];
-    const isAnswered = userAnswer !== undefined;
-    const isCorrect = isAnswered && isQuestionCorrect(q, userAnswer);
     const isMultiChoice = Array.isArray(q.answer);
+    const isGraded = isQuestionGraded(q, userAnswer, forced);
+    const isCorrect = isGraded && isQuestionCorrect(q, userAnswer);
 
     const userAnsArray: number[] = Array.isArray(userAnswer)
       ? userAnswer
@@ -1432,7 +1898,7 @@ class AppRouter {
       : '';
 
     const multiBadgeHtml = isMultiChoice 
-      ? `<span class="multi-choice-badge">☑️ Chọn nhiều đáp án (${targetAnsArray.length} đáp án đúng)</span>`
+      ? `<span class="multi-choice-badge">☑️ Chọn nhiều đáp án (${userAnsArray.length}/${targetAnsArray.length} đáp án)</span>`
       : ``;
 
     const optionsHtml = q.options.map((opt, idx) => {
@@ -1445,7 +1911,7 @@ class AppRouter {
         btnClass += ' selected';
       }
 
-      if (isAnswered) {
+      if (isGraded) {
         if (isTarget) {
           btnClass += ' correct';
         } else if (isSelected) {
@@ -1466,8 +1932,24 @@ class AppRouter {
       `;
     }).join('');
 
+    let multiActionHtml = '';
+    if (isMultiChoice && !isGraded) {
+      const remain = Math.max(0, targetAnsArray.length - userAnsArray.length);
+      multiActionHtml = `
+        <div class="multi-choice-action-bar">
+          <span class="multi-action-hint">
+            ${userAnsArray.length === 0
+              ? `Câu này có <strong>${targetAnsArray.length} đáp án đúng</strong> — tích chọn đủ ${targetAnsArray.length} ý sẽ tự động chấm.`
+              : `Đã chọn <strong>${userAnsArray.length}/${targetAnsArray.length}</strong> đáp án (chọn thêm ${remain} ý nữa sẽ tự động chấm, hoặc bấm kiểm tra ngay).`
+            }
+          </span>
+          ${userAnsArray.length > 0 ? `<button id="btn-check-multi" class="btn btn-primary btn-sm">✅ Kiểm Tra Ngay</button>` : ''}
+        </div>
+      `;
+    }
+
     let explanationHtml = '';
-    if (isAnswered) {
+    if (isGraded) {
       const expStatusClass = isCorrect ? 'correct' : 'wrong';
       const expTitle = isCorrect ? '✅ Chính xác!' : '❌ Chưa chính xác!';
       
@@ -1490,7 +1972,7 @@ class AppRouter {
       <div class="card question-card">
         <div class="question-header">
           <div class="question-header-left">
-            <span class="question-index">CÂU HỎI ${q.id} / ${this.activeSubject?.totalQuestions}</span>
+            <span class="question-index">CÂU HỎI ${q.id} / ${this.activeSubject.totalQuestions}</span>
             ${chapterBadgeHtml}
           </div>
           ${multiBadgeHtml}
@@ -1500,6 +1982,7 @@ class AppRouter {
         <div class="options-grid">
           ${optionsHtml}
         </div>
+        ${multiActionHtml}
         ${explanationHtml}
       </div>
     `;
@@ -1510,6 +1993,10 @@ class AppRouter {
         const optIdx = parseInt(target.getAttribute('data-opt-idx') || '0', 10);
         this.selectAnswer(q.id, optIdx);
       });
+    });
+
+    document.getElementById('btn-check-multi')?.addEventListener('click', () => {
+      this.checkMultiChoiceNow(q.id);
     });
   }
 
@@ -1522,9 +2009,44 @@ class AppRouter {
     if (prevBtn) {
       prevBtn.disabled = state.currentIndex === 0;
     }
-    if (nextBtn) {
-      nextBtn.disabled = state.currentIndex === activeQuestions.length - 1;
+
+    // Remove stale next-combo button if present
+    document.getElementById('btn-next-combo-inline')?.remove();
+
+    const isLastInActive = state.currentIndex >= activeQuestions.length - 1;
+    let hasNextCombo = false;
+    let nextComboIdx = -1;
+    if (
+      this.activeSubject &&
+      state.filterMode === 'all' &&
+      state.activeSubset.startsWith('set:')
+    ) {
+      const currIdx = parseInt(state.activeSubset.slice(4), 10) || 0;
+      const totalSets = Math.ceil(this.activeSubject.totalQuestions / COMBO_SIZE);
+      if (currIdx + 1 < totalSets) {
+        hasNextCombo = true;
+        nextComboIdx = currIdx + 1;
+      }
     }
+
+    if (nextBtn) {
+      if (isLastInActive && hasNextCombo && this.activeSubject) {
+        nextBtn.classList.add('hidden');
+        const nextComboBtn = document.createElement('button');
+        nextComboBtn.id = 'btn-next-combo-inline';
+        nextComboBtn.className = 'btn btn-primary btn-nav btn-next-combo';
+        nextComboBtn.innerHTML = `Sang Combo ${nextComboIdx + 1} <span class="icon">➔</span>`;
+        const subId = this.activeSubject.id;
+        nextComboBtn.addEventListener('click', () => {
+          window.location.hash = `#quiz?subject=${encodeURIComponent(subId)}&subset=${encodeURIComponent(`set:${nextComboIdx}`)}`;
+        });
+        nextBtn.parentElement?.appendChild(nextComboBtn);
+      } else {
+        nextBtn.classList.remove('hidden');
+        nextBtn.disabled = isLastInActive;
+      }
+    }
+
     if (counterBadge) {
       counterBadge.textContent = `Câu ${state.currentIndex + 1} / ${activeQuestions.length}`;
     }

@@ -2327,5 +2327,143 @@ kbd {
   }
 }
 
+/* ==================== SUBJECT COMBO HUB & MULTI-CHOICE UX ==================== */
+.combo-full-hero {
+  grid-column: 1 / -1;
+  min-height: auto !important;
+  border: 1px solid rgba(56, 189, 248, 0.35) !important;
+  background: linear-gradient(145deg, rgba(15, 23, 42, 0.94), rgba(56, 189, 248, 0.08)) !important;
+}
+
+.combo-hero-main {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr;
+  gap: 1.75rem;
+  align-items: center;
+}
+
+@media (max-width: 900px) {
+  .combo-hero-main {
+    grid-template-columns: 1fr;
+  }
+}
+
+.combo-mode-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.4rem 0;
+}
+
+.combo-mode-tabs {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: var(--radius-md);
+  padding: 0.3rem;
+}
+
+.combo-mode-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-family: var(--font-family);
+  font-size: 0.88rem;
+  font-weight: 600;
+  padding: 0.5rem 1rem;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.combo-mode-btn:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.combo-mode-btn.active {
+  background: #0284c7;
+  color: #fff;
+  font-weight: 700;
+  box-shadow: 0 2px 10px rgba(2, 132, 199, 0.35);
+}
+
+.combo-mode-summary {
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.combo-card {
+  min-height: 225px !important;
+}
+
+.combo-card.combo-done {
+  border-color: rgba(16, 185, 129, 0.4) !important;
+}
+
+.combo-status-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+}
+
+.combo-status-badge.done {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.combo-status-badge.in-progress {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.combo-status-badge.todo {
+  background: rgba(148, 163, 184, 0.1);
+  color: #94a3b8;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.grid-item.in-progress {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #38bdf8;
+}
+
+.multi-choice-action-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: var(--radius-md);
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.multi-action-hint {
+  font-size: 0.88rem;
+  color: var(--text-sub);
+}
+
+.multi-action-hint strong {
+  color: var(--primary);
+}
+
+.btn-next-combo {
+  background: linear-gradient(135deg, #10b981 0%, #38bdf8 100%) !important;
+  color: #000 !important;
+}
+
+
 
 
